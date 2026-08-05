@@ -1,11 +1,51 @@
 # Docker Web Server
 
+A reusable reverse proxy with automatic Let's Encrypt certificates. Backend web
+applications opt in by setting a few environment variables on their own
+containers — this stack needs no per-site configuration and does not change when
+the site it fronts is renamed.
+
 ## NGINX proxy
-jwilder/nginx-proxy: This container provides virtual host routing of requests on port 80/443 to nginx containers registered with their host name. 
+`jwilder/nginx-proxy`: Provides virtual host routing of requests on port 80/443
+to nginx containers registered with their host name.
 
 ## NGINX proxy companion
-jwilder/nginx-proxy: Generates certificates for https using LetsEncrypt
+`nginxproxy/acme-companion`: Generates certificates for https using Let's Encrypt.
 
+## Configuration
+
+Copy `.env.example` to `.env` and adjust:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `HOSTNAME` | — | Hostname given to the proxy containers themselves. Not the site hostname. |
+| `NETWORK_MODE` | `bridge` | Docker network for the proxy containers. |
+| `PROXY_CONTAINER_NAME` | `nginx-proxy` | Container name for the proxy; the companion is pointed at it by name. |
+
+### Why the proxy container is named explicitly
+
+acme-companion normally locates the proxy through `volumes_from`, which requires
+it to read its **own** container ID. That lookup fails on **Docker 29+**, where
+the companion then exits with `can't get nginx-proxy container ID` and
+restart-loops. Setting `NGINX_PROXY_CONTAINER` to a known container name avoids
+the mechanism entirely. Only one proxy can bind ports 80/443 on a host, so a
+fixed name is safe.
+
+### Choosing `NETWORK_MODE`
+
+nginx-proxy discovers backends through the Docker socket and connects to them
+**by container IP**, so the proxy and its backends must sit on the same network.
+If they do not, every request returns `503`.
+
+- **`bridge`** (default) — use when your backend containers also set
+  `network_mode: bridge`.
+- **A user-defined network** — `network_mode` cannot name one. Remove the
+  `network_mode` lines from `docker-compose.yml` and use a `networks` block
+  instead (see the comment at the bottom of that file), then have every backend
+  join the same network.
+
+Valid `network_mode` values are only: `bridge`, `host`, `none`,
+`service:<name>`, `container:<name>`.
 
 ## Development machine setup
 
@@ -16,16 +56,20 @@ jwilder/nginx-proxy: Generates certificates for https using LetsEncrypt
    ```
    git clone https://github.com/dylangmiles/docker-webserver.git docker-webserver
    ```
-4. Create a .env file in the application directory with the following values
-   ```
-   HOSTNAME=<yourhostname>
-   ```
-5. Run `./create-local-crt.sh` to generate .local and localhost self signed certificates into `data/certs`.   
-    
-6. Add `data/certs/local.crt` and `data/certs/localhost.crt` to your locally trusted certificate store
 
+3. Create the `.env` file
+   ```
+   cp .env.example .env      # then set HOSTNAME
+   ```
+
+4. Run `./create-local-crt.sh` to generate `.local` and `localhost` self signed
+   certificates into `data/certs`.
+
+5. Add `data/certs/local.crt` and `data/certs/localhost.crt` to your locally
+   trusted certificate store.
 
 ## Production Server Setup
+
 1. Install Docker and Docker Compose
    https://docs.docker.com/get-docker
 
@@ -33,51 +77,65 @@ jwilder/nginx-proxy: Generates certificates for https using LetsEncrypt
    ```
    git clone https://github.com/dylangmiles/docker-webserver.git docker-webserver
    ```
-3. Create a .env file in the application directory with the following values:
+
+3. Create the `.env` file
    ```
-   export HOSTNAME=<yourhostname>
+   cp .env.example .env      # then set HOSTNAME
    ```
 
-## Override proxy paramterers
-To override NGINX parameters you can edit my_proxy.conf
+Ports 80 and 443 must be reachable from the internet, otherwise Let's Encrypt
+cannot complete the HTTP-01 challenge and no certificate will be issued.
+
+## Override proxy parameters
+To override NGINX parameters you can edit `my_proxy.conf`. Note that
+`client_max_body_size` there caps upload size for every site behind the proxy —
+the default nginx value of 1M is small enough to break file uploads in most
+applications.
 
 ## Start the services
 ```
-docker-compose up -d server
+docker compose up -d
 ```
 
 ## Set up a dependent web application
-When setting up web applications in other docker compose configurations you can use environment variables to allow the proxy to route requests
+
+When setting up web applications in other docker compose configurations you can
+use environment variables to allow the proxy to route requests.
 
 ```shell
 # .env file for dependent web application
 
 FQDN=web.myapp.example
 EMAIL=admin@myapp.example
+```
 
-
-# docker-compose.yml file of a dependant web application running on the server
-version: '3.4'
+```yaml
+# docker-compose.yml file of a dependent web application running on the server
 services:
-  
+
   ...
-  
+
   web:
     ...
     environment:
-      
+
       ...
-      
-      ## Variables to which the proxy and server containers use to route to this application based on the host name
+
+      ## Variables which the proxy and server containers use to route to this
+      ## application based on the host name
       - VIRTUAL_HOST=${FQDN}
       - LETSENCRYPT_HOST=${FQDN}
       - LETSENCRYPT_EMAIL=${EMAIL}
-
-## The containers in this web app must be part of the same network as the proxy and server containers.
-networks:
-  default:
-    name: internet
-
-
 ```
 
+**Set these on the container that actually serves HTTP, and only that one.**
+nginx-proxy discovers backends by the presence of `VIRTUAL_HOST`, so if the
+variable reaches other containers in the application — for example because they
+share an `env_file` — the proxy registers them as additional upstreams for the
+same site and round-robins across containers that do not serve HTTP, producing
+intermittent `503`s. Prefer a differently-named variable in a shared `.env`
+(such as `FQDN` above) mapped onto `VIRTUAL_HOST` on the web service only.
+
+The web application's containers must be on the same network as the proxy — see
+[Choosing `NETWORK_MODE`](#choosing-network_mode) above. With the default
+`bridge`, the application's containers should also use `network_mode: bridge`.

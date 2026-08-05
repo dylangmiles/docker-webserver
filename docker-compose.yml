@@ -1,7 +1,7 @@
-version: '3.4'
 services:
   proxy:
-    image: jwilder/nginx-proxy:1.0
+    container_name: ${PROXY_CONTAINER_NAME:-nginx-proxy}
+    image: nginxproxy/nginx-proxy:1.11.6
     volumes:
       - /var/run/docker.sock:/tmp/docker.sock:ro
       - ./my_proxy.conf:/etc/nginx/conf.d/my_proxy.conf:ro
@@ -13,10 +13,17 @@ services:
       - 443:443
     hostname: ${HOSTNAME}
     labels:
-      - com.github.jrcs.letsencrypt_nginx_proxy_companion.nginx_proxy
+      - com.github.nginx-proxy.nginx
     restart: always
+    network_mode: ${NETWORK_MODE:-bridge}
   server:
-    image: nginxproxy/acme-companion:2.2
+    image: nginxproxy/acme-companion:2.8.2
+    environment:
+      # acme-companion normally finds the proxy via volumes_from, which requires
+      # it to read its OWN container ID. That lookup fails on Docker 29+, so the
+      # proxy is named explicitly here instead. Without this the companion exits
+      # with 'can't get nginx-proxy container ID' and restart-loops.
+      - NGINX_PROXY_CONTAINER=${PROXY_CONTAINER_NAME:-nginx-proxy}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./data/certs:/etc/nginx/certs:rw
@@ -25,7 +32,22 @@ services:
     volumes_from:
       - proxy
     restart: always
+    network_mode: ${NETWORK_MODE:-bridge}
 
-networks:
-  default:
-    name: internet
+# NETWORK_MODE (see .env.example) defaults to `bridge`, Docker's default bridge
+# network. That is the right choice whenever the backend containers this proxy
+# serves also use `network_mode: bridge`: nginx-proxy discovers backends through
+# the Docker socket and connects to them BY CONTAINER IP, so the proxy and its
+# backends must sit on the same network. Put the proxy on its own user-defined
+# network while the backends are on the default bridge and every request 503s.
+#
+# `network_mode` accepts only: bridge, host, none, service:<name>,
+# container:<name>. It does NOT accept the name of a user-defined network. To
+# attach to one, remove the two `network_mode` lines above and use a networks
+# block instead:
+#
+#   networks:
+#     default:
+#       name: internet
+#
+# Every backend must then join that same network.
