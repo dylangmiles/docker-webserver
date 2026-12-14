@@ -1,7 +1,7 @@
 services:
   proxy:
     container_name: ${PROXY_CONTAINER_NAME:-nginx-proxy}
-    image: nginxproxy/nginx-proxy:1.11.6
+    image: nginxproxy/nginx-proxy:1.11.9
     volumes:
       - /var/run/docker.sock:/tmp/docker.sock:ro
       - ./my_proxy.conf:/etc/nginx/conf.d/my_proxy.conf:ro
@@ -16,6 +16,13 @@ services:
       - com.github.nginx-proxy.nginx
     restart: always
     network_mode: ${NETWORK_MODE:-bridge}
+    # Without a cap the json-file log grows forever: on one host the proxy's
+    # reached 7.4 GB. Docker has no default limit unless daemon.json sets one.
+    logging:
+      driver: json-file
+      options:
+        max-size: 50m
+        max-file: "5"
   server:
     image: nginxproxy/acme-companion:2.8.2
     environment:
@@ -27,12 +34,24 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./data/certs:/etc/nginx/certs:rw
+      # acme.sh's state: the ACME account keys and each certificate's renewal
+      # config. The image declares no volume for it, so without this mount it
+      # lives in the container's writable layer and is lost whenever the
+      # container is recreated; the companion then registers new accounts and
+      # reissues every certificate.
+      - ./data/acme.sh:/etc/acme.sh:rw
     privileged: true
     hostname: ${HOSTNAME}
     volumes_from:
       - proxy
     restart: always
     network_mode: ${NETWORK_MODE:-bridge}
+    # Same cap as the proxy.
+    logging:
+      driver: json-file
+      options:
+        max-size: 50m
+        max-file: "5"
 
 # NETWORK_MODE (see .env.example) defaults to `bridge`, Docker's default bridge
 # network. That is the right choice whenever the backend containers this proxy

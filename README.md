@@ -86,6 +86,23 @@ Valid `network_mode` values are only: `bridge`, `host`, `none`,
 Ports 80 and 443 must be reachable from the internet, otherwise Let's Encrypt
 cannot complete the HTTP-01 challenge and no certificate will be issued.
 
+## Persistent data
+
+Everything the stack must keep lives under `data/` (gitignored):
+
+| Path | Holds |
+|---|---|
+| `data/certs` | Issued certificates and keys, served by the proxy |
+| `data/acme.sh` | acme.sh's ACME account keys and per-certificate renewal config |
+
+Both are needed to move the stack to a new directory or host without reissuing
+every certificate. `data/acme.sh` was not persisted before this mount was added:
+to carry the state over from a container started without it, copy it out first
+with `docker cp <old-companion>:/etc/acme.sh data/acme.sh`.
+
+Container logs are capped (`logging:` in `docker-compose.yml`, 5 × 50 MB per
+container), because Docker keeps json-file logs forever by default.
+
 ## Override proxy parameters
 To override NGINX parameters you can edit `my_proxy.conf`. Note that
 `client_max_body_size` there caps upload size for every site behind the proxy —
